@@ -67,7 +67,7 @@ fa-{% if category == 'memory' %}memory{% elif category == 'storage' %}hdd{% elif
         <li><i class="fas fa-motorcycle"></i>
             {% if banner.riders_on_duty %}{{ banner.riders_on_duty }} rider{{ 's' if banner.riders_on_duty != 1 else '' }} delivering today{% else %}Riders deliver Monday to Saturday{% endif %}</li>
         <li><i class="fas fa-clock"></i> Order before 4 PM for same-day delivery nearby</li>
-        {% if site().online_payments %}<li><i class="fas fa-qrcode"></i> Pay by QR with GCash, Maya or your bank app{% if site().cod_enabled %}, or cash on delivery{% endif %}</li>
+        {% if site().online_payments %}<li><i class="fas fa-qrcode"></i> Pay online with GCash, Maya, a card or a bank QR{% if site().cod_enabled %}, or cash on delivery{% endif %}</li>
         {% elif site().cod_enabled %}<li><i class="fas fa-money-bill-wave"></i> Cash on delivery</li>{% endif %}
     </ul>
 </section>
@@ -425,13 +425,27 @@ fa-{% if category == 'memory' %}memory{% elif category == 'storage' %}hdd{% elif
                         </span>
                         <span class="user-payment-option-check"><i class="fas fa-check-circle"></i></span>
                     </label>
+                    <label class="user-payment-option" id="paymentOptionCheckout">
+                        <input type="radio" name="paymentMethod" value="paymongo_checkout" onchange="selectPaymentMethod('paymongo_checkout')">
+                        <span class="user-payment-option-icon online"><i class="fas fa-credit-card"></i></span>
+                        <span class="user-payment-option-info">
+                            <strong>GCash, Maya or card</strong>
+                            <small>Pay on PayMongo's secure page. GrabPay works too.</small>
+                        </span>
+                        <span class="user-payment-option-check"><i class="fas fa-check-circle"></i></span>
+                    </label>
                     {% endif %}
                 </div>
 
                 <div class="shop-online-note" id="onlinePayGroup" hidden>
                     <i class="fas fa-qrcode" aria-hidden="true"></i>
-                    <p>After you place the order, a QR code for exactly <strong id="onlineAmount"></strong> appears.
+                    <p>After you place the order, a QR code for exactly <strong data-online-amount></strong> appears.
                         Scan it with GCash, Maya or your bank's app; no screenshot needed. You can also pay by card instead.</p>
+                </div>
+                <div class="shop-online-note" id="checkoutPayGroup" hidden>
+                    <i class="fas fa-lock" aria-hidden="true"></i>
+                    <p>After you place the order, you go to PayMongo's page to pay exactly <strong data-online-amount></strong>
+                        with GCash, Maya, a card or GrabPay, then come back to My Orders. DEVTech never sees your card details.</p>
                 </div>
             </div>
         </div>
@@ -875,8 +889,12 @@ function selectPaymentMethod(method) {
     document.getElementById('paymentOptionCod').classList.toggle('selected', method === 'cod');
     const online = document.getElementById('paymentOptionOnline');
     if (online) online.classList.toggle('selected', method === 'paymongo');
+    const hosted = document.getElementById('paymentOptionCheckout');
+    if (hosted) hosted.classList.toggle('selected', method === 'paymongo_checkout');
     document.getElementById('onlinePayGroup').hidden = method !== 'paymongo';
-    document.getElementById('onlineAmount').textContent = document.getElementById('paymentModalTotal').textContent;
+    document.getElementById('checkoutPayGroup').hidden = method !== 'paymongo_checkout';
+    const total = document.getElementById('paymentModalTotal').textContent;
+    document.querySelectorAll('[data-online-amount]').forEach(el => { el.textContent = total; });
     updatePlaceOrderState();
 }
 
@@ -918,6 +936,20 @@ function confirmCheckout() {
             renderCart();
             closePaymentModal();
             const ordersUrl = "{{ url_for('user_orders') }}?placed=" + encodeURIComponent(data.order_number || '');
+            if (data.pay_url) {                                   // PayMongo's own page: GCash, Maya, card
+                shopToast(`Order ${data.order_number} placed. Taking you to PayMongo to pay…`, 'success', 6000);
+                const go = document.createElement('form');
+                go.method = 'POST';
+                go.action = data.pay_url;
+                const token = document.createElement('input');
+                token.type = 'hidden';
+                token.name = 'csrf_token';
+                token.value = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+                go.appendChild(token);
+                document.body.appendChild(go);
+                go.submit();
+                return;
+            }
             if (data.transaction_id && window.DevtechPay) {       // QR: pay now, right here
                 DevtechPay.open({
                     transactionId: data.transaction_id,

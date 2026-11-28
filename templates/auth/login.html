@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/staff-login.css') }}?v=3" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/staff-login.css') }}?v=4" />
     <script src="{{ url_for('static', filename='js/password-toggle.js') }}" defer></script>
     <script src="{{ url_for('static', filename='js/portal-shortcuts.js') }}" defer></script>
     <script src="{{ url_for('static', filename='js/staff-login.js') }}" defer></script>
@@ -91,12 +91,25 @@
                 </button>
             </form>
 
+            {% set socials = social_providers() %}
+            {% if socials %}
+            <p class="sl-divider">or continue with</p>
+            <div class="sl-social">
+                {% for name, label in socials %}
+                <a class="sl-btn sl-btn--social sl-btn--{{ name }}" href="{{ url_for('social_login', provider=name) }}">
+                    <i class="fab fa-{{ name }}" aria-hidden="true"></i> {{ label }}
+                </a>
+                {% endfor %}
+            </div>
+            {% endif %}
+
             <p class="sl-divider">New to DEVTech?</p>
             <a class="sl-btn sl-btn--ghost" href="{{ url_for('register') }}">
                 <i class="fas fa-user-plus" aria-hidden="true"></i> Create an account
             </a>
             <div class="sl-links">
                 <a class="sl-link" href="{{ url_for('home') }}"><i class="fas fa-arrow-left" aria-hidden="true"></i> Back to the DEVTech site</a>
+                <a class="sl-link" href="{{ url_for('privacy') }}">Privacy</a>
             </div>
         </div>
     </section>

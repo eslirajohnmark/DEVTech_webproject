@@ -58,7 +58,7 @@ class FakePaymongo:
 
     def pay(self, sid, centavos=None):
         attrs = self.sessions[sid]
-        amount = centavos if centavos is not None else attrs['line_items'][0]['amount']
+        amount = centavos if centavos is not None else sum(l['amount'] * l['quantity'] for l in attrs['line_items'])
         attrs['payments'] = [{'id': 'pay_test_1', 'attributes': {'status': 'paid', 'amount': amount}}]
 
     def scan_and_pay(self, pid, centavos=None):
@@ -153,7 +153,9 @@ def test_card_fallback_opens_paymongos_page_and_reuses_it(client, customer, paym
     assert r.status_code == 302 and r.headers['Location'] == 'https://checkout.paymongo.com/cs_test_1'
     assert client.post(f'/user/payments/{txn.id}/paymongo').headers['Location'] == 'https://checkout.paymongo.com/cs_test_1'
     sent = paymongo.sessions['cs_test_1']
-    assert sent['line_items'][0]['amount'] == 299900 and sent['reference_number'] == txn.transaction_number
+    # a shop order lists its products: 2 x P1,499.50 = P2,999.00, the exact amount owed
+    assert [(l['name'], l['amount'], l['quantity']) for l in sent['line_items']] == [('SSD 512GB', 149950, 2)]
+    assert sent['reference_number'] == txn.transaction_number
     assert sent['success_url'].endswith(f'/paymongo/return/{txn.id}')
 
 
@@ -481,3 +483,84 @@ def test_the_qr_dialog_gets_an_answer_even_when_starting_the_payment_crashes(cli
     login_as(client, customer)
     r = client.post(f'/api/payments/{txn.id}/qr')
     assert r.status_code == 500 and r.is_json and 'could not be created' in r.get_json()['message']
+
+
+# ------------------------------------------------------------------ shop: PayMongo's page chosen at checkout
+
+def _checkout(client, method):
+    return client.post('/api/cart/checkout', data={'payment_method': method},
+                       content_type='multipart/form-data').get_json()
+
+
+def test_the_shop_offers_paymongos_page_for_gcash_maya_and_card(client, customer, paymongo):
+    _with_address(customer)
+    login_as(client, customer)
+    page = client.get('/user/shop').get_data(as_text=True)
+    assert 'value="paymongo_checkout"' in page and 'GCash, Maya or card' in page
+    ram = Product(name='DDR5 16GB', price=2450, sale_price=2200, stock_quantity=5, is_active=True)
+    fan = Product(name='Case fan', price=199.75, stock_quantity=5, is_active=True)
+    db.session.add_all([ram, fan])
+    db.session.commit()
+    client.post('/api/cart/add', json={'product_id': ram.id, 'quantity': 1})
+    client.post('/api/cart/add', json={'product_id': fan.id, 'quantity': 3})
+    out = _checkout(client, 'paymongo_checkout')
+    txn = Transaction.query.one()
+    assert out['success'] and out['transaction_id'] is None
+    assert out['pay_url'] == f'/user/payments/{txn.id}/paymongo'
+    assert (txn.payment_method, txn.order.payment_method, float(txn.amount)) == ('paymongo', 'paymongo', 2799.25)
+
+    r = client.post(out['pay_url'])                      # what the shop page posts, with its CSRF token
+    assert r.status_code == 302 and r.headers['Location'] == 'https://checkout.paymongo.com/cs_test_1'
+    sent = paymongo.sessions['cs_test_1']
+    assert sorted((l['name'], l['amount'], l['quantity']) for l in sent['line_items']) ==         [('Case fan', 19975, 3), ('DDR5 16GB', 220000, 1)]          # the sale price, not the regular one
+    assert set(sent['payment_method_types']) >= {'gcash', 'paymaya', 'card'}
+
+    paymongo.pay('cs_test_1')                            # PayMongo charges the sum of the lines
+    r = client.get(f'/paymongo/return/{txn.id}')
+    assert r.status_code == 302 and f'placed={txn.order.order_number}' in r.headers['Location']
+    t = db.session.get(Transaction, txn.id)
+    assert t.payment_status == 'confirmed' and t.order.payment_status == 'confirmed'
+
+
+def test_cancelling_on_paymongos_page_keeps_the_order_to_pay_later(client, customer, paymongo):
+    _with_address(customer)
+    login_as(client, customer)
+    p = Product(name='SSD 512GB', price=1499.5, stock_quantity=10, is_active=True)
+    db.session.add(p)
+    db.session.commit()
+    client.post('/api/cart/add', json={'product_id': p.id, 'quantity': 1})
+    out = _checkout(client, 'paymongo_checkout')
+    txn = Transaction.query.one()
+    client.post(out['pay_url'])
+    page = client.get(f'/paymongo/cancelled/{txn.id}', follow_redirects=True).get_data(as_text=True)
+    assert 'Online payment was not completed' in page
+    assert db.session.get(Transaction, txn.id).payment_status == 'pending'
+    assert Order.query.one().status == 'pending'
+
+
+def test_paymongos_page_is_refused_when_online_payment_is_off(client, customer):
+    _with_address(customer)
+    login_as(client, customer)
+    p = Product(name='SSD 512GB', price=1499.5, stock_quantity=10, is_active=True)
+    db.session.add(p)
+    db.session.commit()
+    client.post('/api/cart/add', json={'product_id': p.id, 'quantity': 1})
+    assert 'value="paymongo_checkout"' not in client.get('/user/shop').get_data(as_text=True)
+    out = _checkout(client, 'paymongo_checkout')
+    assert out['success'] is False and Order.query.count() == 0
+
+
+def test_item_lines_fall_back_to_one_line_when_they_dont_add_up():
+    flask_app.config.update(PAYMONGO_SECRET_KEY='sk_test_dummy')
+    sent = {}
+
+    def fake(app, method, path, payload=None):
+        sent.update(payload['data']['attributes'])
+        return {'data': {'id': 'cs_1', 'attributes': {'checkout_url': 'https://checkout.paymongo.com/cs_1'}}}
+
+    from unittest import mock
+    with mock.patch.object(paymongo_service, '_request', fake):
+        paymongo_service.create_checkout_session(flask_app, amount=Decimal('500.00'), description='Order X',
+                                                 reference_number='TXN-1', success_url='s', cancel_url='c',
+                                                 items=[('Mouse', Decimal('450.00'), 1)])
+    assert sent['line_items'] == [{'currency': 'PHP', 'amount': 50000, 'name': 'Order X', 'quantity': 1}]

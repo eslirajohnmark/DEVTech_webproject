@@ -103,11 +103,19 @@ def to_centavos(amount):
 # --------------------------------------------------------------------------- #
 
 def create_checkout_session(app, *, amount, description, reference_number,
-                            success_url, cancel_url, metadata=None):
-    """Create a Hosted Checkout session. Returns (session_id, checkout_url)."""
+                            success_url, cancel_url, metadata=None, items=None):
+    """Create a Hosted Checkout session. Returns (session_id, checkout_url).
+
+    items: optional [(name, unit_price, quantity), ...] shown as separate lines on
+    PayMongo's page (a shop order's products). PayMongo charges the sum of the lines,
+    so they are used only when they add up to exactly `amount`; otherwise one line."""
+    lines = [{'currency': 'PHP', 'amount': to_centavos(price), 'name': (str(name) or 'Item')[:255],
+              'quantity': int(qty)} for name, price, qty in (items or []) if int(qty) > 0]
+    if not lines or sum(l['amount'] * l['quantity'] for l in lines) != to_centavos(amount):
+        lines = [{'currency': 'PHP', 'amount': to_centavos(amount),
+                  'name': (description or 'Payment')[:255], 'quantity': 1}]
     attributes = {
-        'line_items': [{'currency': 'PHP', 'amount': to_centavos(amount),
-                        'name': (description or 'Payment')[:255], 'quantity': 1}],
+        'line_items': lines,
         'payment_method_types': PAYMENT_METHOD_TYPES,
         'success_url': success_url,
         'cancel_url': cancel_url,

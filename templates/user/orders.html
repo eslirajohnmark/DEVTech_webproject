@@ -84,7 +84,7 @@
         <div class="ord-card-total">
             <span class="ord-amount">₱{{ "{:,.2f}".format(order.total_amount) }}</span>
             <span class="user-payment-badge {{ order.payment_status }}">
-                {% if order.payment_method == 'gcash' %}<i class="fas fa-mobile-alt"></i> GCash{% elif order.payment_method == 'cod' %}<i class="fas fa-money-bill-wave"></i> Cash on delivery{% elif order.payment_method == 'paymongo' %}<i class="fas fa-qrcode"></i> QR Ph{% else %}No payment{% endif %}
+                {% if order.payment_method == 'gcash' %}<i class="fas fa-mobile-alt"></i> GCash{% elif order.payment_method == 'cod' %}<i class="fas fa-money-bill-wave"></i> Cash on delivery{% elif order.payment_method == 'paymongo' %}<i class="fas fa-globe"></i> Online (PayMongo){% else %}No payment{% endif %}
                 &middot; {{ {'confirmed': 'Paid', 'pending': ('Pay on delivery' if order.payment_method == 'cod' else 'Waiting'), 'rejected': 'Screenshot rejected'}.get(order.payment_status, order.payment_status|title) }}
             </span>
         </div>
@@ -241,7 +241,7 @@
 
     function render(o) {
         const a = o.address || {};
-        const payLabel = {gcash: 'GCash', cod: 'Cash on delivery', paymongo: 'QR Ph (online)'}[o.payment_method] || 'Not set';
+        const payLabel = {gcash: 'GCash', cod: 'Cash on delivery', paymongo: 'Online (PayMongo)'}[o.payment_method] || 'Not set';
         const steps = (o.tracking || []).map((st, i, all) => {
             const current = !st.done && (i === 0 || all[i - 1].done) && o.status !== 'cancelled';
             const cls = st.problem ? 'is-problem' : (st.done ? 'is-done' : (current ? 'is-current' : ''));

@@ -442,7 +442,51 @@ def favicon():
     # Browsers ask for /favicon.ico on pages without a <link rel="icon">.
     return redirect(url_for('static', filename='images/favicon.svg'), code=301)
 
- 
+# ==================== GOOGLE / FACEBOOK SIGN-IN (customers only) ====================
+# Both are free: a Google Cloud OAuth client and a Meta for Developers app (see .env.example).
+# A provider's button shows only when both its ID and secret are set, so a missing key
+# never gives a broken button. The sign-in state lives in the signed session cookie, so it
+# works on Vercel, where each request may reach a different server.
+from authlib.integrations.flask_client import OAuth
+
+SOCIAL_PROVIDERS = {'google': 'Google', 'facebook': 'Facebook'}
+FACEBOOK_GRAPH_URL = 'https://graph.facebook.com/' + (os.environ.get('FACEBOOK_GRAPH_VERSION') or 'v23.0')
+
+oauth = OAuth(app)
+oauth.register(name='google',
+               client_id=os.environ.get('GOOGLE_CLIENT_ID'),
+               client_secret=os.environ.get('GOOGLE_CLIENT_SECRET'),
+               server_metadata_url='https://accounts.google.com/.well-known/openid-configuration',
+               client_kwargs={'scope': 'openid email profile'})
+oauth.register(name='facebook',
+               client_id=os.environ.get('FACEBOOK_CLIENT_ID'),
+               client_secret=os.environ.get('FACEBOOK_CLIENT_SECRET'),
+               access_token_url=FACEBOOK_GRAPH_URL + '/oauth/access_token',
+               authorize_url='https://www.facebook.com/' + FACEBOOK_GRAPH_URL.rsplit('/', 1)[-1] + '/dialog/oauth',
+               api_base_url=FACEBOOK_GRAPH_URL + '/',
+               client_kwargs={'scope': 'email public_profile'})
+
+
+def social_enabled(provider):
+    key = provider.upper()
+    return provider in SOCIAL_PROVIDERS and bool(os.environ.get(f'{key}_CLIENT_ID')
+                                                  and os.environ.get(f'{key}_CLIENT_SECRET'))
+
+
+def social_providers():
+    """[('google', 'Google'), ...]: the sign-in buttons the login page shows."""
+    return [(name, label) for name, label in SOCIAL_PROVIDERS.items() if social_enabled(name)]
+
+
+app.jinja_env.globals['social_providers'] = social_providers
+
+
+@app.route('/privacy')
+def privacy():
+    # Public. Facebook needs a privacy policy and data deletion URL before the app goes Live.
+    return render_template('privacy.html')
+
+
 # HTML-safe: escapes < > & ' so the output can't break out of a <script> block
 # or a single-quoted attribute. Never replace this with a plain json.dumps.
 app.jinja_env.filters['tojson'] = lambda obj: htmlsafe_json_dumps(obj, default=str)
@@ -2025,6 +2069,107 @@ def login():
         return _back_to_sign_in('login', email, login_guard.failure_message('Invalid email or password.', left, locked))
     typed, lock = _sign_in_page_state('customer')
     return render_template('auth/login.html', prefill_email=typed, lock_seconds=lock)
+
+# ---- Google / Facebook sign-in (customers only; the setup is near the top of this file) ----
+def _social_sign_in(provider, provider_id, email, full_name, email_verified):
+    """Sign in (or sign up) the customer behind this Google/Facebook account."""
+    label = SOCIAL_PROVIDERS[provider]
+    user = Customer.query.filter_by(oauth_provider=provider, oauth_id=provider_id).first()
+    is_new = False
+    if not user:
+        email = (email or '').strip().lower()
+        if not email:
+            flash(f'{label} did not share your email address. Allow email access and try again, '
+                  'or create an account with your email.', 'danger')
+            return redirect(url_for('login'))
+        existing = find_account_by_email(email)
+        if existing and existing.role != 'customer':
+            # A technician's or admin's email: same plain failure as a wrong password,
+            # no hint that a staff account exists, and no customer account is made.
+            flash('Invalid email or password.', 'danger')
+            return redirect(url_for('login'))
+        if existing:
+            # Joining an existing account by email is only safe when the provider vouches
+            # for the address. Google says so (email_verified); Facebook doesn't, so a
+            # Facebook account is never joined to a password account by email alone.
+            if not email_verified:
+                return _back_to_sign_in('login', email, 'An account with this email already exists. Sign in with '
+                                        'your email and password, or use "Forgot password?" if you no longer '
+                                        'have it.', 'info')
+            existing.oauth_provider = existing.oauth_provider or provider
+            existing.oauth_id = existing.oauth_id or provider_id
+            user = existing
+        else:
+            user = Customer(username=_unique_customer_username(email), email=email,
+                            full_name=(' '.join((full_name or '').split())[:100] or name_from_email(email)),
+                            oauth_provider=provider, oauth_id=provider_id)
+            # A random password nobody knows: "Forgot password?" sets a real one later.
+            user.password_hash = bcrypt.generate_password_hash(secrets.token_urlsafe(32)).decode('utf-8')
+            db.session.add(user)
+            is_new = True
+        try:
+            db.session.commit()
+        except SQLAlchemyError:
+            db.session.rollback()
+            app.logger.exception('%s sign-in could not be saved', label)
+            flash(f'{label} sign-in did not finish. Please try again.', 'danger')
+            return redirect(url_for('login'))
+        if is_new:
+            create_notification(user.id, 'Welcome to DEVTech!',
+                                'Your account is ready. Add your phone number and address in your profile, '
+                                'then book your first repair.', 'success', role='customer')
+    if not user.is_active:
+        flash('Your account has been deactivated. Please contact support.', 'danger')
+        return redirect(url_for('login'))
+    login_account(user)
+    log_activity(user.id, 'login', f'Logged in with {label} from {request.remote_addr}')
+    if is_new:
+        flash(f'Welcome! Your account was created with {label}. Add your phone number and address '
+              'so the shop can reach you about your repairs.', 'success')
+        return redirect(url_for('user_profile'))
+    flash(f'Signed in with {label}.', 'success')
+    return redirect(url_for('user_dashboard'))
+
+
+@app.route('/login/<provider>')
+@limiter.limit('20 per minute')
+def social_login(provider):
+    if provider not in SOCIAL_PROVIDERS:
+        abort(404)
+    if _signed_in_as('customer'):
+        return redirect(url_for('user_dashboard'))
+    if not social_enabled(provider):
+        flash(f'{SOCIAL_PROVIDERS[provider]} sign-in is not set up yet. Sign in with your email and password.', 'info')
+        return redirect(url_for('login'))
+    return oauth.create_client(provider).authorize_redirect(
+        url_for('social_callback', provider=provider, _external=True))
+
+
+@app.route('/login/<provider>/callback')
+@limiter.limit('20 per minute')
+def social_callback(provider):
+    if provider not in SOCIAL_PROVIDERS or not social_enabled(provider):
+        abort(404)
+    label = SOCIAL_PROVIDERS[provider]
+    if request.args.get('error'):                       # the person pressed Cancel
+        flash(f'{label} sign-in was cancelled.', 'info')
+        return redirect(url_for('login'))
+    client = oauth.create_client(provider)
+    try:
+        token = client.authorize_access_token()         # also checks the state and, for Google, the ID token
+        if provider == 'google':
+            info = token.get('userinfo') or client.userinfo(token=token)
+            provider_id, email, name = info['sub'], info.get('email'), info.get('name')
+            verified = info.get('email_verified') is True
+        else:
+            info = client.get('me', params={'fields': 'id,name,email'}, token=token).json()
+            provider_id, email, name = info['id'], info.get('email'), info.get('name')
+            verified = False                            # Facebook doesn't say the address was confirmed
+    except Exception as e:                              # expired/forged state, network error, bad answer
+        app.logger.warning('%s sign-in failed: %s', label, e)
+        flash(f'{label} sign-in did not finish. Please try again.', 'danger')
+        return redirect(url_for('login'))
+    return _social_sign_in(provider, str(provider_id), email, name, verified)
 
 # ==================== PASSWORD RESET BY EMAIL ====================
 # The token carries the account (role + id) plus a fingerprint of the current
@@ -4055,7 +4200,10 @@ def start_paymongo_checkout(transaction):
         success_url=_paymongo_absolute('paymongo_return', transaction_id=transaction.id),
         cancel_url=_paymongo_absolute('paymongo_cancelled', transaction_id=transaction.id),
         metadata={'transaction_number': transaction.transaction_number,
-                  'customer_id': transaction.customer_id})
+                  'customer_id': transaction.customer_id},
+        # a shop order lists its products on PayMongo's page
+        items=[(i.product.name if i.product else 'Item', i.price, i.quantity)
+               for i in transaction.order.items] if transaction.order else None)
     transaction.paymongo_checkout_id = session_id
     transaction.payment_method = 'paymongo'
     transaction.payment_status = 'pending'
@@ -5356,11 +5504,15 @@ def api_cart_checkout():
     user = db.session.get(Customer, user_id)
     data = request.get_json(silent=True) or request.form
 
-    # Cash on delivery, or QR Ph through PayMongo (paid right after the order is placed).
-    payment_method = (data.get('payment_method') or '').strip().lower()
-    if payment_method not in ('cod', 'paymongo') or \
-            (payment_method == 'paymongo' and not paymongo_service.is_enabled(app)):
+    # Cash on delivery, or online through PayMongo, paid right after the order is placed:
+    #   paymongo           QR Ph code shown on our own page (scan with GCash, Maya, a bank app)
+    #   paymongo_checkout  PayMongo's own payment page: GCash, Maya, card, GrabPay or QR Ph
+    # Both online choices are stored as 'paymongo'; PayMongo confirms the payment either way.
+    choice = (data.get('payment_method') or '').strip().lower()
+    if choice not in ('cod', 'paymongo', 'paymongo_checkout') or \
+            (choice != 'cod' and not paymongo_service.is_enabled(app)):
         return jsonify({'success': False, 'message': 'Please select a valid payment method.'}), 400
+    payment_method = 'cod' if choice == 'cod' else 'paymongo'
 
     # The delivery address lives on the user's account (single saved address
     # per user, same as the profile page). It must be complete before an
@@ -5478,7 +5630,13 @@ def api_cart_checkout():
     db.session.commit()
     cache.delete('active_products')  # stock just changed
 
-    if payment_method == 'paymongo':
+    if choice == 'paymongo_checkout':
+        notif_message = (
+            f"Your order #{order.order_number} (₱{total_amount:,.2f}) has been placed. Pay on PayMongo's page "
+            f'with GCash, Maya or a card; we start preparing it as soon as the payment arrives. '
+            f'Estimated delivery: {eta["label"]}.'
+        )
+    elif payment_method == 'paymongo':
         notif_message = (
             f'Your order #{order.order_number} (₱{total_amount:,.2f}) has been placed. Scan the QR code to pay; '
             f'we start preparing it as soon as the payment arrives. Estimated delivery: {eta["label"]}.'
@@ -5497,7 +5655,10 @@ def api_cart_checkout():
         'total': float(total_amount),
         'eta': eta['label'],
         # QR Ph: the page now shows the QR code for this transaction (see /api/payments/<id>/qr).
-        'transaction_id': transaction.id if payment_method == 'paymongo' else None
+        'transaction_id': transaction.id if choice == 'paymongo' else None,
+        # PayMongo's page: the shop posts the customer here, which sends them on to PayMongo.
+        'pay_url': url_for('user_payment_paymongo', transaction_id=transaction.id)
+                   if choice == 'paymongo_checkout' else None
     })
 
 @app.route('/api/checkout/summary')

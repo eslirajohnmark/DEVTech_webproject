@@ -251,6 +251,14 @@ input::-ms-reveal, input::-ms-clear { display: none; }
 
 .sl-divider { display: flex; align-items: center; gap: 0.8rem; margin: 1.3rem 0 1rem; font-size: 0.84rem; color: var(--sl-muted); }
 .sl-divider::before, .sl-divider::after { content: ""; flex: 1; height: 1px; background: rgba(255, 255, 255, 0.1); }
+/* Google / Facebook sign-in (customer page; shown only when the keys are set) */
+.sl-social { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 0.7rem; }
+.sl-btn--social { min-height: 46px; font-size: 0.96rem; background: rgba(255, 255, 255, 0.06); color: var(--sl-text);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); }
+.sl-btn--social:hover { background: rgba(255, 255, 255, 0.12); }
+.sl-btn--social i { font-size: 1.1rem; }
+.sl-btn--google i { color: #FFFFFF; }
+.sl-btn--facebook i { color: #4C8DFF; }
 .sl-links { margin-top: 0.9rem; display: flex; justify-content: center; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.88rem; }
 
 /* ---------- smaller screens ---------- */

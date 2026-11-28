@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#13245C" />
+    <title>DEVTech · Privacy</title>
+    <link rel="icon" href="{{ url_for('static', filename='images/favicon.svg') }}" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/staff-login.css') }}?v=4" />
+    <style>
+        .pv { position: relative; z-index: 1; width: min(760px, calc(100% - 32px)); margin: 2.5rem auto; padding: 2rem 2.2rem;
+              background: var(--sl-glass); border: 1px solid var(--sl-edge); border-radius: 16px;
+              -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); color: var(--sl-text); font-family: var(--sl-body); line-height: 1.65; }
+        .pv h1 { font: 700 clamp(1.6rem, 5vw, 2.1rem) var(--sl-display); margin: 0.8rem 0 0.3rem; }
+        .pv h2 { font: 600 1.15rem var(--sl-display); margin: 1.8rem 0 0.4rem; color: var(--sl-accent); }
+        .pv p, .pv li { color: var(--sl-text-2); max-width: 68ch; }
+        .pv ul { padding-left: 1.2rem; }
+        .pv a { color: var(--sl-blue, var(--sl-accent)); }
+        .pv .pv-updated { color: var(--sl-muted); font-size: 0.9rem; margin: 0; }
+        @media (max-width: 480px) { .pv { padding: 1.4rem 1.15rem; margin: 1.2rem auto; } }
+    </style>
+</head>
+<body class="sl-page" data-portal="customer">
+{% include 'partials/staff_login_traces.html' %}
+<main class="pv">
+    <a class="sl-brand" href="{{ url_for('home') }}">
+        <span class="sl-brand-mark" aria-hidden="true"><i class="fas fa-microchip"></i></span>
+        <span class="sl-brand-word"><strong>DEV<b>Tech</b></strong><small>Computer Services</small></span>
+    </a>
+    <h1>Privacy policy</h1>
+    <p class="pv-updated">{{ site().name }} · {{ site().address }}</p>
+
+    <h2>What we keep</h2>
+    <ul>
+        <li>Your account details: name, email, phone number and address, so we can book, repair and return your device.</li>
+        <li>Your repairs, orders, payments and messages with the shop.</li>
+        <li>If you sign in with Google or Facebook: only your name, email address and that account's ID number.
+            We never get your Google or Facebook password and never post anything for you.</li>
+    </ul>
+
+    <h2>What we use it for</h2>
+    <p>Only to run your repairs and orders: contacting you, sending updates and receipts, and keeping the records the shop needs.
+       We don't sell your details or share them with advertisers. Payments go through PayMongo, and emails through our email service.</p>
+
+    <h2 id="delete">Deleting your data</h2>
+    <p>To delete your account and its personal details, email the shop{% if site().email %} at
+       <a href="mailto:{{ site().email }}">{{ site().email }}</a>{% endif %}{% if site().phone %} or call {{ site().phone }}{% endif %}
+       from the address on your account and ask for your account to be deleted. We delete it within 30 days. Receipts the shop must keep for its books stay, without your contact details.</p>
+    <p>If you signed in with Facebook, you can also remove DEVTech under Facebook Settings › Apps and websites. Then contact us as above to delete what we hold.</p>
+
+    <p style="margin-top:2rem;"><a href="{{ url_for('login') }}"><i class="fas fa-arrow-left" aria-hidden="true"></i> Back to sign in</a></p>
+</main>
+</body>
+</html>
