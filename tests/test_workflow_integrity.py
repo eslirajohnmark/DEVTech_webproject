@@ -76,6 +76,7 @@ def test_cancelling_a_booking_cancels_its_unpaid_booking_fee(customer_logged_in,
     ({'payment_method': 'Bitcoin'}, 'unknown payment method'),
     ({'booking_time': '10:30'}, 'not one of the hourly slots'),
     ({'booking_time': '19:00'}, 'outside opening hours'),
+    ({'booking_time': '12:00'}, 'the 12:00 noon lunch break'),
     ({'booking_date': (date.today() + timedelta(days=200)).isoformat()}, 'too far ahead'),
     ({'device_type': 'x' * 60}, 'device type too long'),
 ])
@@ -332,3 +333,11 @@ def test_repeated_checkout_does_not_create_a_second_order(customer_logged_in, cu
     assert first['success'] and again['success'] and again.get('duplicate')
     assert again['order_number'] == first['order_number']
     assert Order.query.count() == 1 and db.session.get(Product, p.id).stock_quantity == 2
+
+
+def test_the_lunch_break_is_never_offered(customer_logged_in):
+    day = (date.today() + timedelta(days=3)).isoformat()
+    slots = customer_logged_in.get(f'/api/available-slots?date={day}').get_json()['slots']
+    noon = [s for s in slots if s['time'] == '12:00'][0]
+    assert noon['lunch'] is True and noon['available'] is False
+    assert all(s['available'] for s in slots if s['time'] != '12:00')     # an empty day: every other hour open

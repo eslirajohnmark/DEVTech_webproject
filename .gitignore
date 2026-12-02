@@ -97,3 +97,8 @@ yarn-error.log*
 # Keep the folder structure in git even though the contents are ignored
 !instance/uploads/tech/.gitkeep
 !logs/.gitkeep
+
+# ============================================================
+# Project documents (paper, defense files, test evidence): kept locally only
+# ============================================================
+docs/

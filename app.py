@@ -649,6 +649,9 @@ class Customer(AccountMixin, db.Model):
     birth_date = db.Column(db.Date)
     oauth_provider = db.Column(db.String(20), nullable=True)
     oauth_id = db.Column(db.String(255), nullable=True)
+    # True only while a new email sign-up waits for its confirmation link. NULL/False =
+    # confirmed (accounts made before this rule, Google/Facebook sign-ups, admin-made accounts).
+    email_confirm_pending = db.Column(db.Boolean, nullable=True, default=False)
 
     bookings = db.relationship('Booking', back_populates='customer', lazy=True)
     transactions = db.relationship('Transaction', back_populates='customer', lazy=True)
@@ -1771,6 +1774,12 @@ def add_id_back_and_address_columns():
             _try_sql(f"ALTER TABLE technician_employees ADD COLUMN {col} {kind} NULL")
 
 
+def add_email_confirm_column():
+    """Email confirmation for new customer sign-ups. Safe to repeat."""
+    with app.app_context():
+        _try_sql("ALTER TABLE customers ADD COLUMN email_confirm_pending BOOLEAN NULL")
+
+
 def ensure_schema():
     """Bring the database up to the models: create missing tables, add missing columns
     (as NULL-able). Hosts like Vercel never run `python app.py` or `flask upgrade-db`, so
@@ -2060,6 +2069,10 @@ def login():
             login_guard.clear('customer', email)
             if not user.is_active:
                 return _back_to_sign_in('login', email, 'Your account has been deactivated. Please contact support.')
+            if needs_email_confirmation(user):
+                session['confirm_resend'] = email
+                return _back_to_sign_in('login', email, f'Please confirm your email first: open the link we sent to '
+                                        f'{email}. No email? Send a new link below.', 'warning')
             # "Remember me" keeps the session for PERMANENT_SESSION_LIFETIME (7 days);
             # otherwise it ends when the browser closes, or after SESSION_IDLE_MINUTES idle.
             login_account(user, remember=request.form.get('remember'))
@@ -2068,7 +2081,8 @@ def login():
         left, locked = login_guard.record_failure('customer', email)
         return _back_to_sign_in('login', email, login_guard.failure_message('Invalid email or password.', left, locked))
     typed, lock = _sign_in_page_state('customer')
-    return render_template('auth/login.html', prefill_email=typed, lock_seconds=lock)
+    return render_template('auth/login.html', prefill_email=typed, lock_seconds=lock,
+                           resend_email=session.pop('confirm_resend', None))
 
 # ---- Google / Facebook sign-in (customers only; the setup is near the top of this file) ----
 def _social_sign_in(provider, provider_id, email, full_name, email_verified):
@@ -2098,6 +2112,7 @@ def _social_sign_in(provider, provider_id, email, full_name, email_verified):
                                         'have it.', 'info')
             existing.oauth_provider = existing.oauth_provider or provider
             existing.oauth_id = existing.oauth_id or provider_id
+            existing.email_confirm_pending = False      # Google confirmed the address
             user = existing
         else:
             user = Customer(username=_unique_customer_username(email), email=email,
@@ -2197,6 +2212,70 @@ def user_from_reset_token(token):
         return None
     return user
 
+# ==================== EMAIL CONFIRMATION (new customer sign-ups) ====================
+# A new email sign-up opens the link we email before it can sign in (Chapter 3: "the system
+# will send a verification message to confirm the address"). Only while email sending is
+# set up: without it nobody could ever confirm, so sign-up then works as before.
+CONFIRM_TOKEN_MAX_AGE = 3 * 24 * 3600
+
+def _confirm_serializer():
+    return URLSafeTimedSerializer(app.config['SECRET_KEY'], salt='email-confirm')
+
+def make_confirm_token(user):
+    return _confirm_serializer().dumps({'uid': user.id, 'email': user.email})
+
+def customer_from_confirm_token(token):
+    try:
+        data = _confirm_serializer().loads(token, max_age=CONFIRM_TOKEN_MAX_AGE)
+    except (BadSignature, SignatureExpired):
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get('uid'), int):
+        return None
+    user = db.session.get(Customer, data['uid'])
+    if not user or (user.email or '').lower() != str(data.get('email', '')).lower():
+        return None                      # the account's email changed since the link was sent
+    return user
+
+def needs_email_confirmation(user):
+    return bool(getattr(user, 'email_confirm_pending', False)) and email_service.is_enabled(app)
+
+def send_confirmation_email(user):
+    """Email the confirmation link. True when the email service took it."""
+    site_name = _site_name()
+    link = _external_url('confirm_email', token=make_confirm_token(user))
+    html_body, text_body = email_service.render(
+        'Confirm your email address',
+        f'Hi {user.full_name},\n\nThanks for creating a {site_name} account. Open the link below to confirm '
+        'that this is your email address; then you can sign in. The link works for 3 days.\n\n'
+        'If you did not sign up, you can ignore this email.',
+        link, 'Confirm my email', site_name, footer=email_service.SECURITY_FOOTER)
+    return email_service.queue_email(user.email, f'Confirm your {site_name} account', html_body, text_body, app)
+
+@app.route('/confirm-email/<token>')
+@limiter.limit('20 per hour')
+def confirm_email(token):
+    user = customer_from_confirm_token(token)
+    if not user:
+        flash('This confirmation link is invalid or has expired. Sign in to get a new one.', 'danger')
+        return redirect(url_for('login'))
+    if user.email_confirm_pending:
+        user.email_confirm_pending = False
+        db.session.commit()
+        log_activity(user.id, 'email_confirmed', 'Email address confirmed', role='customer')
+        return _back_to_sign_in('login', user.email, 'Email confirmed. You can sign in now.', 'success')
+    return _back_to_sign_in('login', user.email, 'Your email is already confirmed. Please sign in.', 'info')
+
+@app.route('/confirm-email/resend', methods=['POST'])
+@limiter.limit('5 per hour')
+def resend_confirmation():
+    email = (request.form.get('email') or '').strip().lower()
+    user = Customer.query.filter(func.lower(Customer.email) == email).first() if email else None
+    if user and user.is_active and needs_email_confirmation(user):
+        send_confirmation_email(user)
+    # The same answer either way, so it never reveals whether an account exists.
+    return _back_to_sign_in('login', email, 'If that account still needs confirming, a new link is on its way. '
+                            'Check your inbox and spam folder.', 'info')
+
 @app.route('/forgot-password', methods=['GET', 'POST'])
 @limiter.limit('5 per hour', methods=['POST'])
 def forgot_password():
@@ -2241,6 +2320,8 @@ def reset_password(token):
             flash(error, 'danger')
             return render_template('auth/reset_password.html', valid=True, email=user.email), 400
         user.set_password(password)          # also invalidates this link
+        if getattr(user, 'email_confirm_pending', False):
+            user.email_confirm_pending = False   # the reset link reached this inbox
         db.session.commit()
         log_activity(user.id, 'password_reset', 'Password changed with an email reset link', role=user.role)
         create_notification(user.id, 'Your password was changed',
@@ -2320,7 +2401,8 @@ def register():
         full_name = full_name or name_from_email(email)       # optional: change it later in Profile
 
         user = Customer(username=_unique_customer_username(email), email=email,
-                        full_name=full_name, phone=phone)
+                        full_name=full_name, phone=phone,
+                        email_confirm_pending=email_service.is_enabled(app) and email_service.deliverable(email))
         user.set_password(password)
         db.session.add(user)
         try:
@@ -2333,6 +2415,14 @@ def register():
                             'Thank you for registering. Start booking your repair services today!',
                             'success', role='customer')
         session.pop('register_prefill', None)
+        if user.email_confirm_pending:
+            if send_confirmation_email(user):
+                return _back_to_sign_in('login', email, f'Account created. We sent a confirmation link to {email}: '
+                                        'open it to activate your account, then sign in.', 'success')
+            # The email could not be sent: don't lock the person out of a working account.
+            user.email_confirm_pending = False
+            db.session.commit()
+            app.logger.warning('Confirmation email could not be sent to %s; the account was left usable', email)
         flash('Registration successful! Please log in.', 'success')
         return redirect(url_for('login'))
     return render_template('auth/register.html', form=session.pop('register_prefill', None))
@@ -3202,7 +3292,8 @@ def api_available_slots():
             t = f"{hour:02d}:00"
             disp = hour - 12 if hour > 12 else hour
             count = slot_counts.get(t, 0)
-            slots.append({'time': t, 'booked_count': count, 'max_slots': 5, 'available': count < 5,
+            slots.append({'time': t, 'booked_count': count, 'max_slots': 5,
+                          'available': count < 5 and hour != LUNCH_HOUR, 'lunch': hour == LUNCH_HOUR,
                           'display': f"{disp}:00 {'AM' if hour < 12 else 'PM'}"})
         return jsonify({'date': date, 'slots': slots, 'total_bookings': len(bookings)})
     except ValueError:
@@ -3281,7 +3372,8 @@ def api_services():
 # buttons): GCash / online with a screenshot, or C.A.R (Cash After Repair) at the shop.
 BOOKING_PAYMENT_METHODS = ('GCash', 'C.A.R')
 LEGACY_BOOKING_METHODS = {'QR Ph': 'GCash'}         # older forms still in a browser tab
-BOOKING_SLOT_HOURS = range(8, 18)                  # 08:00 ... 17:00, on the hour
+LUNCH_HOUR = 12                                     # 12:00 noon is the shop's lunch break
+BOOKING_SLOT_HOURS = [h for h in range(8, 18) if h != LUNCH_HOUR]   # 08:00 ... 17:00, on the hour
 SLOT_CAPACITY = 5
 BOOKING_MAX_DAYS_AHEAD = 90
 
@@ -3415,7 +3507,8 @@ def request_service():
  
         if (booking_time_obj.minute or booking_time_obj.second
                 or booking_time_obj.hour not in BOOKING_SLOT_HOURS):
-            flash('Please choose one of the listed time slots (8:00 AM to 5:00 PM).', 'danger')
+            flash('Please choose one of the listed time slots (8:00 AM to 5:00 PM; 12:00 noon is the '
+                  'lunch break).', 'danger')
             return redirect(url_for('request_service'))
         if datetime.combine(booking_date_obj, booking_time_obj) < datetime.now():
             flash('That time has already passed. Please choose a later slot.', 'danger')
@@ -8618,6 +8711,7 @@ def init_db():
         add_support_chat_columns()
         add_service_fee_and_receipt_columns()
         add_id_back_and_address_columns()
+        add_email_confirm_column()
         
         # No default admin is ever created here. Create one with
         # `flask --app app create-admin` (or /setup/first-admin with SETUP_TOKEN).

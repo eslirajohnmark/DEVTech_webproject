@@ -214,7 +214,8 @@ def register_commands(app):
                       'add_technician_verification_columns', 'add_booking_device_columns',
                       'add_shop_delivery_columns', 'add_paymongo_columns',
                       'add_service_device_column', 'add_support_chat_columns',
-                      'add_service_fee_and_receipt_columns', 'add_id_back_and_address_columns'):
+                      'add_service_fee_and_receipt_columns', 'add_id_back_and_address_columns',
+                      'add_email_confirm_column'):
             getattr(app_module, patch)()
         app_module.move_legacy_receipts()
         released = app_module.release_reserved_cart_stock()

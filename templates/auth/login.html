@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css" />
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/staff-login.css') }}?v=4" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/staff-login.css') }}?v=5" />
     <script src="{{ url_for('static', filename='js/password-toggle.js') }}" defer></script>
     <script src="{{ url_for('static', filename='js/portal-shortcuts.js') }}" defer></script>
     <script src="{{ url_for('static', filename='js/staff-login.js') }}" defer></script>
@@ -59,6 +59,15 @@
             </div>
             {% endfor %}
             {% endwith %}
+            {% if resend_email %}
+            <form method="POST" action="{{ url_for('resend_confirmation') }}" class="sl-resend">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="email" value="{{ resend_email }}">
+                <button type="submit" class="sl-btn sl-btn--ghost">
+                    <i class="fas fa-paper-plane" aria-hidden="true"></i> Send a new confirmation link
+                </button>
+            </form>
+            {% endif %}
 
             <form method="POST" action="{{ url_for('login') }}" data-lock-seconds="{{ lock_seconds or 0 }}">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

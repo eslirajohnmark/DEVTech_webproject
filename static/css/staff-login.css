@@ -259,6 +259,7 @@ input::-ms-reveal, input::-ms-clear { display: none; }
 .sl-btn--social i { font-size: 1.1rem; }
 .sl-btn--google i { color: #FFFFFF; }
 .sl-btn--facebook i { color: #4C8DFF; }
+.sl-resend { margin: 0 0 1.2rem; }
 .sl-links { margin-top: 0.9rem; display: flex; justify-content: center; flex-wrap: wrap; gap: 0.5rem 1.4rem; font-size: 0.88rem; }
 
 /* ---------- smaller screens ---------- */
